@@ -229,6 +229,15 @@ header.top{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--s
   background:var(--surface);color:var(--ink-2)}
 .ghost:hover{border-color:var(--accent);color:var(--accent)}
 .ghost.danger:hover{border-color:var(--neg);color:var(--neg)}
+/* ---- 이 달 메모 ---- */
+#memobtn[data-has="1"]{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,var(--line))}
+#memobtn[aria-expanded="true"]{background:var(--surface-2)}
+.mmemo{margin:-6px 0 16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r);padding:10px 14px 12px}
+.mmemo .mm-h{display:flex;align-items:baseline;gap:8px;margin-bottom:6px;font-size:12px;color:var(--muted)}
+.mmemo .mm-h b{color:var(--ink-2);font-size:13px;font-weight:600}
+.mmemo textarea{width:100%;min-height:64px;resize:vertical;border:none;background:none;color:var(--ink);
+  font:inherit;font-size:14px;line-height:1.6;padding:0;outline:none}
+.mmemo textarea::placeholder{color:var(--faint)}
 
 /* ---- summary ---- */
 .summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:1px;background:var(--line-soft);
@@ -896,7 +905,9 @@ tfoot td{background:var(--surface-2);font-weight:600;border-top:1px solid var(--
       </div>
       <button class="ghost" id="addmonth">＋ 다음 달 만들기</button>
       <button class="ghost danger" id="delmonth" title="지금 보고 있는 달을 지웁니다">이 달 삭제</button>
+      <button class="ghost" id="memobtn" aria-expanded="false" aria-controls="mmemo" title="이 달에만 남겨 두는 메모">메모</button>
     </div>
+    <section class="mmemo" id="mmemo" hidden></section>
 
     <section class="summary" id="summary"></section>
     <section class="bibik-card" id="bibik"></section>
@@ -1174,6 +1185,9 @@ function syncSums(m){
   (m.people||[]).forEach(p=>(p.sections||[]).forEach(s=>(s.items||[]).forEach(it=>{
     if(isSum(it)) it.amount = kidsSalary(it);
   })));
+  (m.people||[]).forEach(p=>(p.income||[]).forEach(inc=>{   // 수입도 세부 내역 합계로 계산할 수 있다
+    if(isSum(inc)) inc.amount = kidsTotal(inc);
+  }));
 }
 function calc(m){
   if(!m) return null;
@@ -2295,7 +2309,17 @@ function recalc(){
     const p=c.per[pi]; if(!p) return;
     const iv=pn.querySelector('.inc .v'); if(iv) iv.textContent=won(p.income);
     pn.querySelectorAll('.grp').forEach((g)=>{
-      const key=g.dataset.k; const s=g.querySelector('.gs'); if(s) s.textContent=won(p.secs[key]||0);
+      const key=g.dataset.k; const s=g.querySelector('.gs');
+      if(s) s.textContent=won(key==='income' ? p.income : (p.secs[key]||0));
+    });
+    pn.querySelectorAll('.ifoot').forEach(kf=>{   // 수입 세부 내역 합계
+      const inc=kf._inc; if(!inc) return;
+      const s=kidsTotal(inc), g=kf.querySelector('.gap');
+      kf.querySelector('.ks').textContent = isSum(inc)
+        ? (inc.children||[]).length+'건 합계 '+won(s)+' = 수입'
+        : '하위 합계 '+won(s);
+      const gap = isSum(inc) ? 0 : num(inc.amount)-s;
+      g.textContent = gap? (gap>0? '남음 '+won(gap) : '초과 '+won(-gap)) : '';
     });
     const dr=pn.querySelector('.f-duerow');
     if(dr){
@@ -2652,7 +2676,155 @@ function itemRow(sec, it){
   return li;
 }
 
+/* ===== 수입 줄 =====
+   고정비 줄과 같은 모양이다: 순서 바꾸기 · 입금 확인 체크 · 이름 · 금액 · 메모 · 세부 내역 · ⋯ 메뉴.
+   지출이 아니므로 월급/비빅/제외 표시, 금액 확인 칩, 계좌 연결은 없다.
+   이름은 예전 데이터와 맞추려고 label 칸에 그대로 둔다. */
+function newIncome(){ return {id:uid(),label:'',amount:0,note:'',done:false,sum:false,children:[]}; }
+function addIncomeAfter(p, inc){
+  p.income=p.income||[]; const ni=newIncome(); const i=p.income.indexOf(inc);
+  p.income.splice(i<0? p.income.length : i+1, 0, ni);
+  renderLedger(); save('month'); focusRow(ni.id);
+}
+function addIncomeKidAfter(inc, k){
+  inc.children=inc.children||[]; const ni=newKid(); const i=inc.children.indexOf(k);
+  inc.children.splice(i<0? inc.children.length : i+1, 0, ni);
+  inc.open=true; renderLedger(); save('month'); focusRow(ni.id);
+}
+function incomeKidRow(inc, k){
+  const r=el('li','krow'); r._kid=k;
+  inc.children = inc.children || [];
+  r.appendChild(dragHandle(r, inc.children, k, ()=>renderLedger()));
+  makeSortable(r, inc.children, k, ()=>renderLedger());
+  const next=()=>addIncomeKidAfter(inc,k);
+  r.appendChild(keyNav(textField('nm', k.name, v=>{k.name=v;save('month');}, '항목'), next));
+  r.appendChild(el('span','leader'));
+  r.appendChild(keyNav(amtField('amt', num(k.amount), v=>{k.amount=v;recalc();save('month');}), next));
+  r.appendChild(keyNav(textField('note', k.note, v=>{k.note=v;save('month');}, '메모'), next));
+  const d=aux(el('button','del','×'),'삭제'); d.title='삭제';
+  d.addEventListener('click',()=>{
+    withUndo('‘'+(k.name||'이름 없는 내역')+'’ 삭제됨', ()=>{
+      inc.children.splice(inc.children.indexOf(k),1); renderLedger(); save('month'); });
+  });
+  r.appendChild(d);
+  return r;
+}
+function incomeRow(p, inc){
+  const li=el('li'); li._item=inc;
+  inc.children = inc.children || [];
+  const r=el('div','row'+(inc.done?' done':''));
+  r.appendChild(dragHandle(r, p.income, inc, ()=>renderLedger()));
+  makeSortable(r, p.income, inc, ()=>renderLedger());
+  const c=el('button','chk'); c.setAttribute('aria-label','입금 확인 표시');
+  c.setAttribute('aria-pressed', inc.done?'true':'false'); c.title='입금 확인';
+  c.addEventListener('click',()=>{
+    inc.done=!inc.done; c.setAttribute('aria-pressed',inc.done?'true':'false');
+    r.classList.toggle('done',inc.done); save('month');
+  });
+  r.appendChild(c);
+  const next=()=>addIncomeAfter(p,inc);
+  r.appendChild(keyNav(textField('nm', inc.label, v=>{inc.label=v;save('month');}, '수입 항목'), next));
+  r.appendChild(el('span','leader'));
+  const amtIn = amtField('amt', num(inc.amount), v=>{ inc.amount=v; recalc(); save('month'); });
+  li._amt = keyNav(amtIn, next); r.appendChild(amtIn);
+  r.appendChild(keyNav(textField('note', inc.note, v=>{inc.note=v;save('month');}, '입금일 · 은행'), next));
+  const ex=aux(el('button','exp','▶'),'세부 내역 펼치기');
+  const open = inc.open!==false && inc.children.length>0;
+  ex.setAttribute('aria-expanded', open?'true':'false'); ex.title='세부 내역';
+  r.appendChild(ex);
+  if(isSum(inc)){
+    amtIn.readOnly=true; amtIn.classList.add('auto');
+    amtIn.title='하위 내역 합계로 자동 계산됩니다';
+    const tag=el('span','summark','∑'); tag.title='세부 내역 합계로 계산 중';
+    r.insertBefore(tag, amtIn);
+  }
+  const more=aux(el('button','more','⋯'),'이 수입 설정');
+  more.title='이 수입 설정'; more.setAttribute('aria-haspopup','true');
+  more.setAttribute('aria-expanded','false');
+  more.addEventListener('click',e=>{
+    e.stopPropagation();
+    showRowMenu(more, [
+      {label:'세부 내역 합계로 계산', on:!!inc.sum,
+       desc: inc.sum ? '지금 켜져 있습니다 · 눌러서 끄기'
+                     : '하위 내역을 더한 값이 이 수입 금액이 됩니다',
+       run:()=>{ inc.sum=!inc.sum; if(inc.sum) inc.open=true; renderLedger(); save('month'); }},
+      {label:'세부 내역 추가', desc:'이 수입 아래에 한 줄 넣기',
+       run:()=>addIncomeKidAfter(inc,null)},
+      {label:'아래에 수입 추가', desc:'이 줄 바로 아래에 새 수입 넣기',
+       run:()=>addIncomeAfter(p,inc)},
+      {sep:true},
+      {label:'이 수입 삭제', danger:true, run:()=>{
+        withUndo('‘'+(inc.label||'이름 없는 수입')+'’ 삭제됨', ()=>{
+          p.income.splice(p.income.indexOf(inc),1); renderLedger(); save('month');
+        });
+      }}
+    ]);
+  });
+  r.appendChild(more);
+  li.appendChild(r);
+
+  const kidsBox=el('ul','kids');
+  inc.children.forEach(k=> kidsBox.appendChild(incomeKidRow(inc,k)));
+  const foot=el('li','kfoot ifoot'); foot._inc=inc;
+  foot.appendChild(el('span','ks',''));
+  foot.appendChild(el('span','gap',''));
+  const addk=el('button','addk','＋ 내역');
+  addk.addEventListener('click',()=>addIncomeKidAfter(inc,null));
+  foot.appendChild(addk);
+  kidsBox.appendChild(foot);
+  const wrapK=el('div'); wrapK.appendChild(kidsBox);
+  wrapK.hidden = !open;
+  li.appendChild(wrapK);
+  ex.addEventListener('click',()=>{ const o=wrapK.hidden; wrapK.hidden=!o; ex.setAttribute('aria-expanded',o?'true':'false'); inc.open=o; save('month'); });
+  return li;
+}
+
+/* ===== 이 달 메모 =====
+   달마다 따로 남기는 메모. 다음 달 만들기로 옮겨 가지 않는다.
+   메모가 있으면 펼쳐 두고, 없으면 '메모' 버튼을 눌렀을 때만 연다. */
+let memoOpenKey=null;   // 빈 메모를 손으로 열어 둔 달
+function renderMemo(){
+  const box=$('#mmemo'), btn=$('#memobtn');
+  if(!box||!btn) return;
+  const has = !!(MONTH && String(MONTH.memo||'').trim());
+  btn.dataset.has = has?'1':'0';
+  btn.textContent = has? '메모 ●' : '메모';
+  const show = !!MONTH && (has || memoOpenKey===MKEY);
+  btn.setAttribute('aria-expanded', show?'true':'false');
+  if(box.contains(document.activeElement)) return;     // 쓰는 중이면 건드리지 않는다
+  box.hidden=!show; box.innerHTML='';
+  if(!show) return;
+  const h=el('div','mm-h');
+  h.appendChild(el('b',null,(MKEY? (+MKEY.slice(5))+'월' : '')+' 메모'));
+  h.appendChild(el('span',null,'이 달에만 남습니다'));
+  box.appendChild(h);
+  const ta=document.createElement('textarea');
+  ta.value=MONTH.memo||''; ta.placeholder='이번 달에 기억해 둘 것 — 특이 지출, 정산할 돈, 다음 달 할 일…';
+  ta.setAttribute('aria-label','이 달 메모');
+  const fit=()=>{ ta.style.height='auto'; ta.style.height=Math.max(64, ta.scrollHeight)+'px'; };
+  ta.addEventListener('input',()=>{
+    MONTH.memo=ta.value; save('month'); fit();
+    const h2=!!ta.value.trim(); btn.dataset.has=h2?'1':'0'; btn.textContent=h2?'메모 ●':'메모';
+  });
+  ta.addEventListener('blur',e=>{
+    if(e.relatedTarget===btn) return;                  // 버튼으로 닫는 중 — 버튼 쪽에서 처리한다
+    if(!String(MONTH.memo||'').trim()){ memoOpenKey=null; setTimeout(renderMemo,0); } });
+  box.appendChild(ta);
+  requestAnimationFrame(fit);
+}
+$('#memobtn').addEventListener('click',()=>{
+  if(!MONTH) return;
+  const box=$('#mmemo');
+  if(!box.hidden){
+    if(String(MONTH.memo||'').trim()){ const t=box.querySelector('textarea'); if(t) t.focus(); return; }
+    memoOpenKey=null; renderMemo(); return;
+  }
+  memoOpenKey=MKEY; renderMemo();
+  const t=box.querySelector('textarea'); if(t) t.focus();
+});
+
 function renderLedger(){
+  renderMemo();
   const box=$('#ledger'); box.innerHTML='';
   if(!MONTH){ box.appendChild(el('div','panel skel','데이터를 불러오는 중입니다…')); return; }
   MONTH.people.forEach((p,pi)=>{
@@ -2665,27 +2837,32 @@ function renderLedger(){
     inc.appendChild(el('div','v num','—'));
     h.appendChild(inc); a.appendChild(h);
 
+    // 수입 — 고정비 지출과 같은 방식으로 접기·순서 바꾸기·메모·세부 내역을 쓴다
+    p.income = p.income || [];
     const ig=el('div','grp'); ig.dataset.k='income';
-    const igh=el('div','grp-h'); igh.appendChild(el('h3',null,'수입'));
-    ig.appendChild(igh);
-    const iul=el('ul','rows');
-    p.income.forEach(inc2=>{
-      const r=el('li'); const rr=el('div','row');
-      rr.appendChild(el('span','chk')).style.visibility='hidden';
-      rr.appendChild(textField('nm', inc2.label, v=>{inc2.label=v;save('month');}, '수입 항목'));
-      rr.appendChild(el('span','leader'));
-      rr.appendChild(amtField('amt', num(inc2.amount), v=>{inc2.amount=v;recalc();save('month');}));
-      rr.appendChild(el('span','note'));
-      const d=aux(el('button','del','×'),'삭제');
-      d.addEventListener('click',()=>{
-        withUndo('수입 항목 삭제됨', ()=>{ p.income.splice(p.income.indexOf(inc2),1); renderLedger(); save('month'); });
-      });
-      rr.appendChild(d); r.appendChild(rr); iul.appendChild(r);
+    const ikey=pi+':income', ifold=COLLAPSED.has(ikey);
+    const igh=el('div','grp-h');
+    const itw=el('button','twist', ifold?'▶':'▼'); itw.tabIndex=-1;
+    itw.setAttribute('aria-expanded', ifold?'false':'true');
+    itw.title=(ifold?'펼치기':'접기')+' — 수입';
+    igh.appendChild(itw);
+    igh.appendChild(el('h3',null,'수입'));
+    igh.appendChild(el('span','gs num','—'));
+    igh.addEventListener('click',()=>{
+      if(COLLAPSED.has(ikey)) COLLAPSED.delete(ikey); else COLLAPSED.add(ikey);
+      renderLedger();
     });
-    ig.appendChild(iul);
-    const ai=el('button','addrow','＋ 수입 추가');
-    ai.addEventListener('click',()=>{ p.income.push({id:uid(),label:'',amount:0}); renderLedger(); save('month'); });
-    ig.appendChild(ai); a.appendChild(ig);
+    ig.appendChild(igh);
+    if(ifold){ ig.classList.add('folded'); a.appendChild(ig); }
+    else{
+      const iul=el('ul','rows');
+      p.income.forEach(inc=> iul.appendChild(incomeRow(p,inc)));
+      ig.appendChild(iul);
+      if(!p.income.length) ig.appendChild(el('div','empty','아직 수입이 없습니다'));
+      const ai=el('button','addrow','＋ 수입 추가');
+      ai.addEventListener('click',()=>addIncomeAfter(p,null));
+      ig.appendChild(ai); a.appendChild(ig);
+    }
 
     p.sections.forEach(sec=>{
       const g=el('div','grp'); g.dataset.k=sec.key;
@@ -3214,7 +3391,9 @@ $('#addmonth').addEventListener('click',async()=>{
 
   const copy=clone(MONTH); copy.month=nm;
   delete copy.issues;                       // 이슈는 새 달로 따라가지 않는다
-  copy.bibikManual=false;                   // 비빅 잔액은 이번 달 이월액을 따라간다
+  delete copy.memo;                         // 메모는 그 달에만 남는다
+  copy.people.forEach(p=>(p.income||[]).forEach(inc=>{ inc.done=false; }));   // 입금 확인도 새로
+  copy.bibikManual=false;                  // 비빅 잔액은 이번 달 이월액을 따라간다
   copy.people.forEach((p,pi)=>p.sections.forEach((sx,si)=>sx.items.forEach((it,ii)=>{
     it.done=false; it.applied=false; it.appliedAmount=0;   // 새 달은 아직 아무것도 납입되지 않았다
     const src=MONTH.people[pi].sections[si].items[ii];
